@@ -24,7 +24,8 @@ different latitudes. They are rendered in PDF, SVG and PNG image formats.
 Additionally, we use LaTeX to build a summary document for each latitude, which includes all of the parts needed
 to build a planisphere for that latitude, and instructions as to how to put them together.
 """
-
+import shutil
+from pathlib import Path
 import os
 import subprocess
 import time
@@ -38,8 +39,11 @@ from settings import fetch_command_line_arguments
 from starwheel import StarWheel
 
 # Create output directory
-os.system("rm -Rf output")
-os.system("mkdir -p output/planispheres output/planisphere_parts")
+if os.path.exists("output"):
+    shutil.rmtree("output")
+
+os.makedirs("output/planispheres", exist_ok=True)
+os.makedirs("output/planisphere_parts", exist_ok=True)
 
 arguments: Dict[str, Union[int, str]] = fetch_command_line_arguments()
 theme: str = arguments['theme']
@@ -50,8 +54,7 @@ for language in text.text:
 
     # Render climates for latitudes at 5-degree spacings from 10 deg -- 85 deg, plus 52N
     latitude: float
-    for latitude in list(range(-80, 90, 5)) + [52]:
-
+    for latitude in [float(arguments['latitude'])]:
         # Do not make equatorial planispheres, as they don't really work
         if -10 < latitude < 10:
             continue
@@ -60,13 +63,14 @@ for language in text.text:
         southern: bool = latitude < 0
 
         # A dictionary of common substitutions
-        subs: Dict[str, Union[str, float]] = {
+        subs = {
             "dir_parts": "output/planisphere_parts",
             "dir_out": "output/planispheres",
             "abs_lat": abs(latitude),
             "ns": "S" if southern else "N",
             "lang": language,
-            "lang_short": "" if language == "en" else "_{}".format(language)
+            "lang_short": "" if language == "en" else "_{}".format(language),
+            "lat_tag": f"{abs(latitude):.6f}".replace(".", "p")
         }
 
         settings: Dict[str, Union[str, float]] = {
@@ -77,41 +81,64 @@ for language in text.text:
 
         # Render the various parts of the planisphere
         StarWheel(settings=settings).render_all_formats(
-            filename="{dir_parts}/starwheel_{abs_lat:02d}{ns}_{lang}".format(**subs)
+            filename="{dir_parts}/starwheel_{lat_tag}{ns}_{lang}".format(**subs)
         )
 
         Holder(settings=settings).render_all_formats(
-            filename="{dir_parts}/holder_{abs_lat:02d}{ns}_{lang}".format(**subs)
+            filename="{dir_parts}/holder_{lat_tag}{ns}_{lang}".format(**subs)
         )
 
         AltAzGrid(settings=settings).render_all_formats(
-            filename="{dir_parts}/alt_az_grid_{abs_lat:02d}{ns}_{lang}".format(**subs)
+            filename="{dir_parts}/alt_az_grid_{lat_tag}{ns}_{lang}".format(**subs)
         )
 
         # Copy the PDF versions of the components of this astrolabe into LaTeX's working directory, to produce a
         # PDF file containing all the parts of this astrolabe
-        os.system("mkdir -p doc/tmp")
-        os.system("cp {dir_parts}/starwheel_{abs_lat:02d}{ns}_{lang}.pdf doc/tmp/starwheel.pdf".format(**subs))
-        os.system("cp {dir_parts}/holder_{abs_lat:02d}{ns}_{lang}.pdf doc/tmp/holder.pdf".format(**subs))
-        os.system("cp {dir_parts}/alt_az_grid_{abs_lat:02d}{ns}_{lang}.pdf doc/tmp/altaz.pdf".format(**subs))
+        os.makedirs("doc/tmp", exist_ok=True)
+
+        shutil.copy2(
+            "{dir_parts}/starwheel_{lat_tag}{ns}_{lang}.pdf".format(**subs),
+            "doc/tmp/starwheel.pdf"
+        )
+
+        shutil.copy2(
+            "{dir_parts}/holder_{lat_tag}{ns}_{lang}.pdf".format(**subs),
+            "doc/tmp/holder.pdf"
+        )
+
+        shutil.copy2(
+        "{dir_parts}/alt_az_grid_{lat_tag}{ns}_{lang}.pdf".format(**subs),
+        "doc/tmp/altaz.pdf"
+        )
 
         with open("doc/tmp/lat.tex", "wt") as f:
-            f.write(r"${abs_lat:d}^\circ${ns}".format(**subs))
+            f.write(r"${abs_lat:.6f}^\circ${ns}".format(**subs))
 
         # Wait for cairo to wake up and close the files
         time.sleep(1)
 
         # Build LaTeX documentation
         for build_pass in range(3):
-            subprocess.check_output("cd doc ; pdflatex planisphere{lang_short}.tex".format(**subs), shell=True)
+            subprocess.run(
+                ["pdflatex", "planisphere{lang_short}.tex".format(**subs)],
+                cwd="doc",
+                check=True
+            )
 
-        os.system("mv doc/planisphere{lang_short}.pdf "
-                  "{dir_out}/planisphere_{abs_lat:02d}{ns}_{lang}.pdf".format(**subs))
+        shutil.move(
+            "doc/planisphere{lang_short}.pdf".format(**subs),
+            "{dir_out}/planisphere_{lat_tag}{ns}_{lang}.pdf".format(**subs)
+        )
 
         # For the English language planisphere, create a symlink with no language suffix in the filename
         if language == "en":
-            os.system("ln -s planisphere_{abs_lat:02d}{ns}_en.pdf "
-                      "{dir_out}/planisphere_{abs_lat:02d}{ns}.pdf".format(**subs))
+            shutil.copy2(
+                "{dir_out}/planisphere_{lat_tag}{ns}_en.pdf".format(**subs),
+                "{dir_out}/planisphere_{lat_tag}{ns}.pdf".format(**subs)
+            )
 
         # Clean up the rubbish that LaTeX leaves behind
-        os.system("cd doc ; rm -f *.aux *.log *.dvi *.ps *.pdf")
+        for extension in ("*.aux", "*.log", "*.dvi", "*.ps", "*.pdf"):
+            for file in Path("doc").glob(extension):
+                file.unlink(missing_ok=True)
+
